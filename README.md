@@ -24,6 +24,13 @@ Run the road closure scenario with the fixed reference plan:
 python3 -B -m scooter_rebalance.demo --case tests/fixtures/edge_closure_detour.json --reference-plan
 ```
 
+To demonstrate automatic trip assignment on `easy_daytime_s11`, run this in
+PowerShell with benchmark v2 extracted next to the repository.
+
+```powershell
+python -B -m scooter_rebalance.demo --case "..\benchmarks_v2\benchmarks_v2\cases\easy_daytime_s11.json" --strategy earliest
+```
+
 The English dashboard uses Tkinter. Click **Play** to advance automatically or
 use **Previous step** and **Next step** to review one event at a time. A manual
 step pauses playback and shows the map, metrics and activity at that moment.

@@ -6,6 +6,7 @@ import argparse
 import math
 import sys
 from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -16,7 +17,7 @@ from .demo_view import (
     number, scenario_title, station_state, truck_positions, van_location, van_route_edges, van_status,
 )
 from .greedy import plan_greedy
-from .models import Case, Plan, Trip
+from .models import Case, Plan, SimulationFrame, SimulationResult, Trip
 from .routing import AStarRouter
 from .simulation import Simulator
 
@@ -47,8 +48,15 @@ def simulator_factory(
     return lambda: Simulator(case, plan, router.find_path), plan
 
 
+@dataclass(frozen=True)
+class _PlaybackFrame:
+    frame: SimulationFrame
+    result: SimulationResult | None
+    activity_end: int
+
+
 class Playback:
-    """Hold only the presentation state; the simulator owns the clock and routes."""
+    """Review recorded snapshots; run the simulator only past the latest snapshot."""
 
     def __init__(self, case: Case, simulator: Simulator):
         self.case = case
@@ -56,21 +64,53 @@ class Playback:
         self.reset(simulator)
 
     def reset(self, simulator: Simulator) -> None:
-        self.simulator = simulator
-        self.frame = simulator.snapshot()
-        self.result = simulator.result() if simulator.done else None
-        self.activity = [finish_activity(self.result, self.names) if self.result is not None else
-                         Activity(0, "Ready to dispatch", "Start playback or step through the deliveries.")]
+        self._simulator = simulator
+        result = simulator.result() if simulator.done else None
+        self._activity = [finish_activity(result, self.names) if result is not None else
+                          Activity(0, "Ready to dispatch", "Start playback or step through the deliveries.")]
+        self._history = [_PlaybackFrame(simulator.snapshot(), result, len(self._activity))]
+        self._position = 0
+
+    @property
+    def frame(self) -> SimulationFrame:
+        return self._history[self._position].frame
+
+    @property
+    def result(self) -> SimulationResult | None:
+        return self._history[self._position].result
+
+    @property
+    def activity(self) -> list[Activity]:
+        return self._activity[:self._history[self._position].activity_end]
+
+    @property
+    def done(self) -> bool:
+        return self.result is not None
+
+    @property
+    def can_go_back(self) -> bool:
+        return self._position > 0
+
+    def previous_step(self) -> None:
+        if self.can_go_back:
+            self._position -= 1
 
     def step(self) -> list[Activity]:
-        before = self.frame
-        frame = self.simulator.step()
+        if self.done:
+            return []
+        if self._position + 1 < len(self._history):
+            start = self._history[self._position].activity_end
+            self._position += 1
+            return self._activity[start:self._history[self._position].activity_end]
+
+        frame = self._simulator.step()
         if frame is None:
             return []
-        self.frame = frame
-        self.result = self.simulator.result() if self.simulator.done else None
-        events = frame_activity(self.case, self.names, before, frame, self.result)
-        self.activity.extend(events)
+        result = self._simulator.result() if self._simulator.done else None
+        events = frame_activity(self.case, self.names, self.frame, frame, result)
+        self._activity.extend(events)
+        self._history.append(_PlaybackFrame(frame, result, len(self._activity)))
+        self._position += 1
         return events
 
 
@@ -87,7 +127,7 @@ def run_text_demo(case: Case, simulator: Simulator, *, out_stream=None):
 
     print(f"{scenario_title(case)} · Deadline {number(case.deadline_minutes)} min", file=out_stream)
     print_events(playback.activity)
-    while not playback.simulator.done:
+    while not playback.done:
         print_events(playback.step())
     return playback.result
 
@@ -378,6 +418,7 @@ def launch_tk_demo(
         for tid, truck in frame.trucks.items():
             van_chips[tid].configure(text=f"{names.trucks[tid]} · {truck.load}/{case.trucks[tid].capacity}")
         clock.configure(text=f"{number(frame.minute)} min elapsed\n{number(case.deadline_minutes)} min deadline")
+        previous_button.configure(state="normal" if playback.can_go_back else "disabled")
         step_button.configure(state="disabled" if result is not None else "normal")
         play_button.configure(state="disabled" if result is not None else "normal",
                               text="Pause" if timer is not None else "Play")
@@ -398,11 +439,16 @@ def launch_tk_demo(
         playback.step()
         refresh()
 
+    def go_back():
+        stop_timer()
+        playback.previous_step()
+        refresh()
+
     def play_step():
         nonlocal timer
         timer = None
         playback.step()
-        if not playback.simulator.done:
+        if not playback.done:
             timer = root.after(600, play_step)
         refresh()
 
@@ -410,7 +456,7 @@ def launch_tk_demo(
         if timer is not None:
             stop_timer()
             refresh()
-        elif not playback.simulator.done:
+        elif not playback.done:
             play_step()
 
     def reset():
@@ -422,9 +468,10 @@ def launch_tk_demo(
         refresh()
 
     play_button = button(controls, "Play", toggle_play, primary=True)
+    previous_button = button(controls, "Previous step", go_back)
     step_button = button(controls, "Next step", advance)
     reset_button = button(controls, "Reset", reset)
-    for control in (play_button, step_button, reset_button):
+    for control in (play_button, previous_button, step_button, reset_button):
         control.pack(side="left", padx=(0, 6))
     canvas.bind("<Configure>", lambda _: update_map())
     root.protocol("WM_DELETE_WINDOW", lambda: (stop_timer(), root.destroy()))

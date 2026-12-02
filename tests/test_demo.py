@@ -73,6 +73,41 @@ def _fixed_plan():
 
 
 class DemoDisplayTests(unittest.TestCase):
+    def test_playback_rewinds_closures_activity_and_final_metrics(self):
+        case = _control_case()
+
+        def simulator():
+            return simulation.Simulator(case, _fixed_plan(), _control_paths(case))
+
+        playback = demo.Playback(case, simulator())
+        self.assertFalse(playback.can_go_back)
+        playback.previous_step()
+        playback.step()
+        before_closure = playback.frame, playback.activity
+        closure_events = playback.step()
+        after_closure = playback.frame, playback.activity
+        self.assertIn("X_D", playback.frame.closed_edge_ids)
+
+        playback.previous_step()
+        self.assertEqual((playback.frame, playback.activity), before_closure)
+        self.assertFalse(playback.frame.closed_edge_ids)
+        self.assertEqual(playback.step(), closure_events)
+        self.assertEqual((playback.frame, playback.activity), after_closure)
+
+        while not playback.done:
+            playback.step()
+        result, activity = playback.result, playback.activity
+        self.assertTrue(result.complete)
+        playback.previous_step()
+        self.assertFalse(playback.done)
+        self.assertIsNone(playback.result)
+        playback.step()
+        self.assertEqual((playback.result, playback.activity), (result, activity))
+
+        playback.reset(simulator())
+        self.assertFalse(playback.can_go_back)
+        self.assertEqual(len(playback.activity), 1)
+
     def test_map_highlights_the_active_edge_and_remaining_route(self):
         case = _control_case()
         sim = simulation.Simulator(case, _fixed_plan(), _control_paths(case))

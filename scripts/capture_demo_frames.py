@@ -176,7 +176,7 @@ def main(argv: list[str] | None = None) -> int:
 
     capture("01_initial_min0.png")
     closure_saved = detour_saved = False
-    while not playback.simulator.done:
+    while not playback.done:
         playback.step()
         frame = playback.frame
         if frame.applied_closures and not closure_saved:

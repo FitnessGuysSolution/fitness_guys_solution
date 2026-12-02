@@ -1,0 +1,114 @@
+{
+  "case_id": "edge_closure_detour",
+  "source_case": "tests/fixtures/edge_closure_detour.json",
+  "reported_scope": "Locally reproduced control fixture, morning",
+  "strategy": "earliest",
+  "complete": true,
+  "distance_km": 4.9,
+  "makespan_minutes": 8.0,
+  "unmet_target": 0,
+  "final_stock": {
+    "a": 0,
+    "b": 0,
+    "d": 150
+  },
+  "events": [
+    {
+      "at_minute": 1,
+      "closed_edges": [
+        "X_D",
+        "D_X"
+      ]
+    }
+  ],
+  "direct_path_before_closure": {
+    "edge_ids": [
+      "A_X",
+      "X_D"
+    ],
+    "distance_km": 2.0,
+    "minutes": 4.0
+  },
+  "routes": [
+    {
+      "truck_id": "v0",
+      "finish_minute": 8.0,
+      "distance_km": 3.4,
+      "visits": [
+        {
+          "station_id": "a",
+          "at_minute": 0.0,
+          "pickup": 6,
+          "drop": 0,
+          "load_after": 6,
+          "edge_ids": []
+        },
+        {
+          "station_id": "d",
+          "at_minute": 8.0,
+          "pickup": 0,
+          "drop": 6,
+          "load_after": 0,
+          "edge_ids": [
+            "A_X",
+            "X_C",
+            "C_D"
+          ]
+        }
+      ],
+      "reroutes": [
+        {
+          "at_minute": 2.0,
+          "node_id": "X",
+          "old_edge_ids": [
+            "X_D"
+          ],
+          "new_edge_ids": [
+            "X_C",
+            "C_D"
+          ]
+        }
+      ]
+    },
+    {
+      "truck_id": "v1",
+      "finish_minute": 3.0,
+      "distance_km": 1.5,
+      "visits": [
+        {
+          "station_id": "b",
+          "at_minute": 0.0,
+          "pickup": 6,
+          "drop": 0,
+          "load_after": 6,
+          "edge_ids": []
+        },
+        {
+          "station_id": "d",
+          "at_minute": 3.0,
+          "pickup": 0,
+          "drop": 6,
+          "load_after": 0,
+          "edge_ids": [
+            "B_D"
+          ]
+        }
+      ],
+      "reroutes": []
+    }
+  ],
+  "source_commit": "772df1442de756951ee3e1c4da129a997a5e8e70",
+  "display_labels": {
+    "nodes": {
+      "A": "Station 01",
+      "B": "Station 02",
+      "C": "Junction 01",
+      "D": "Station 03",
+      "X": "Junction 02"
+    },
+    "vans": {
+      "v0": "Van 1",
+      "v1": "Van 2"
+    }
+  }
+}

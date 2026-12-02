@@ -5,6 +5,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
 
 from scooter_rebalance.run_benchmarks import main
 
@@ -58,3 +59,25 @@ class BenchmarkRunnerTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertEqual([row["status"] for row in rows[:3]], ["error", "error", "error"])
             self.assertEqual([row["status"] for row in rows[3:]], ["ok", "ok", "ok"])
+
+    def test_reports_evaluator_error_and_selects_the_other_verified_strategy(self):
+        verified = {
+            "complete": True,
+            "final_stock": {"a": 0, "b": 0, "d": 150},
+            "distance_km": 4.9,
+            "makespan_minutes": 8,
+        }
+        evaluate = Mock(side_effect=[AssertionError(), verified])
+        with TemporaryDirectory() as folder, patch(
+            "scooter_rebalance.run_benchmarks._load_evaluator", return_value=evaluate,
+        ):
+            directory = Path(folder)
+            code, rows = self._run_in_temp(directory)
+            solutions = directory / "solutions"
+            self.assertTrue((solutions / "edge_closure_detour.selected.json").is_file())
+            self.assertFalse((solutions / "edge_closure_detour.distance.json").exists())
+
+        self.assertEqual(code, 1)
+        self.assertEqual([row["status"] for row in rows], ["error", "ok", "ok"])
+        self.assertEqual(rows[0]["error"], "AssertionError")
+        self.assertEqual(rows[-1]["selected_from"], "earliest")

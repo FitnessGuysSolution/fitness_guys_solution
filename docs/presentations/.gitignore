@@ -1,0 +1,9 @@
+/node_modules/
+/.venv/
+__pycache__/
+/previews/*
+!/previews/.gitkeep
+/output/*
+!/output/.gitkeep
+!/output/FitnessGuysSolution.pptx
+!/output/FitnessGuysSolution.PDF

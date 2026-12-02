@@ -1,0 +1,175 @@
+{
+  "scope": "Course Benchmark v2 runner CSV, official evaluator replay for complete explicit routes",
+  "source_commit": "772df1442de756951ee3e1c4da129a997a5e8e70",
+  "source_csv": "benchmark-v2.csv",
+  "archive_sha256": "7dd6c9f8ff074483a3a477e8caa593c422783af6204f1bae64c200c528e63d7d",
+  "overall": {
+    "cases": 1000,
+    "complete": {
+      "distance": 999,
+      "earliest": 1000,
+      "selected": 1000
+    },
+    "errors": {
+      "distance": 0,
+      "earliest": 0,
+      "selected": 0
+    },
+    "selected_from": {
+      "distance": 801,
+      "earliest": 199
+    },
+    "selected_means": {
+      "mean_distance_km": 65.94748,
+      "mean_makespan_minutes": 60.89234
+    },
+    "matched_cases": 999,
+    "matched_means": {
+      "distance": {
+        "mean_distance_km": 66.51311311311312,
+        "mean_makespan_minutes": 63.2883983983984
+      },
+      "earliest": {
+        "mean_distance_km": 78.77765765765766,
+        "mean_makespan_minutes": 55.51394394394394
+      }
+    }
+  },
+  "by_difficulty": {
+    "easy": {
+      "cases": 331,
+      "complete": {
+        "distance": 331,
+        "earliest": 331,
+        "selected": 331
+      },
+      "errors": {
+        "distance": 0,
+        "earliest": 0,
+        "selected": 0
+      },
+      "selected_from": {
+        "distance": 212,
+        "earliest": 119
+      },
+      "selected_means": {
+        "mean_distance_km": 14.945015105740183,
+        "mean_makespan_minutes": 22.47012084592145
+      },
+      "matched_cases": 331,
+      "matched_means": {
+        "distance": {
+          "mean_distance_km": 15.76882175226586,
+          "mean_makespan_minutes": 24.64752265861027
+        },
+        "earliest": {
+          "mean_distance_km": 16.524833836858008,
+          "mean_makespan_minutes": 22.981963746223563
+        }
+      }
+    },
+    "edge": {
+      "cases": 9,
+      "complete": {
+        "distance": 9,
+        "earliest": 9,
+        "selected": 9
+      },
+      "errors": {
+        "distance": 0,
+        "earliest": 0,
+        "selected": 0
+      },
+      "selected_from": {
+        "distance": 9
+      },
+      "selected_means": {
+        "mean_distance_km": 2.9555555555555557,
+        "mean_makespan_minutes": 5.333333333333333
+      },
+      "matched_cases": 9,
+      "matched_means": {
+        "distance": {
+          "mean_distance_km": 2.9555555555555557,
+          "mean_makespan_minutes": 5.333333333333333
+        },
+        "earliest": {
+          "mean_distance_km": 2.9555555555555557,
+          "mean_makespan_minutes": 5.333333333333333
+        }
+      }
+    },
+    "hard": {
+      "cases": 330,
+      "complete": {
+        "distance": 329,
+        "earliest": 330,
+        "selected": 330
+      },
+      "errors": {
+        "distance": 0,
+        "earliest": 0,
+        "selected": 0
+      },
+      "selected_from": {
+        "distance": 315,
+        "earliest": 15
+      },
+      "selected_means": {
+        "mean_distance_km": 133.45027272727273,
+        "mean_makespan_minutes": 104.20593939393939
+      },
+      "matched_cases": 329,
+      "matched_means": {
+        "distance": {
+          "mean_distance_km": 133.63866261398178,
+          "mean_makespan_minutes": 106.17565349544073
+        },
+        "earliest": {
+          "mean_distance_km": 162.81158054711247,
+          "mean_makespan_minutes": 91.23969604863223
+        }
+      }
+    },
+    "medium": {
+      "cases": 330,
+      "complete": {
+        "distance": 330,
+        "earliest": 330,
+        "selected": 330
+      },
+      "errors": {
+        "distance": 0,
+        "earliest": 0,
+        "selected": 0
+      },
+      "selected_from": {
+        "distance": 265,
+        "earliest": 65
+      },
+      "selected_means": {
+        "mean_distance_km": 51.31966666666667,
+        "mean_makespan_minutes": 57.632636363636365
+      },
+      "matched_cases": 330,
+      "matched_means": {
+        "distance": {
+          "mean_distance_km": 52.222424242424246,
+          "mean_makespan_minutes": 60.869666666666674
+        },
+        "earliest": {
+          "mean_distance_km": 59.50772727272727,
+          "mean_makespan_minutes": 53.89557575757576
+        }
+      }
+    }
+  },
+  "completion_gaps": [
+    {
+      "case_id": "hard_morning_s101",
+      "distance": "incomplete",
+      "earliest": "ok",
+      "selected": "ok"
+    }
+  ]
+}

@@ -19,6 +19,10 @@ class _HasSnapshotAndStep(Protocol):
     def result(self) -> Any: ...
 
 
+class _TkUnavailable(RuntimeError):
+    """Tkinter or its display is unavailable on this machine."""
+
+
 # Fallback dataclass types used only if scooter_rebalance.models is not yet importable.
 @dataclass(frozen=True)
 class _FallbackNode:
@@ -507,6 +511,15 @@ def run_text_demo(
     return simulator.result() if simulator.done else None
 
 
+def route_edge_ids(frame: Any) -> set[str]:
+    edges = set()
+    for truck in frame.trucks.values():
+        edges.update(truck.remaining_edge_ids)
+        if truck.active_edge is not None:
+            edges.add(truck.active_edge.edge_id)
+    return edges
+
+
 def launch_tk_demo(
     case: Any,
     simulator: _HasSnapshotAndStep,
@@ -514,10 +527,15 @@ def launch_tk_demo(
     restart_factory: Callable[[], _HasSnapshotAndStep] | None = None,
 ) -> None:
     """Launch simple Tkinter visualization driven strictly by SimulationFrame snapshots."""
-    import tkinter as tk
-    from tkinter import ttk
-
-    root = tk.Tk()
+    try:
+        import tkinter as tk
+        from tkinter import ttk
+    except ImportError as error:
+        raise _TkUnavailable(str(error)) from error
+    try:
+        root = tk.Tk()
+    except tk.TclError as error:
+        raise _TkUnavailable(str(error)) from error
     root.title(f"Scooter Rebalance Demo — {case.id}")
     root.geometry("1120x680")
 
@@ -559,9 +577,7 @@ def launch_tk_demo(
         h = max(canvas.winfo_height(), 420)
         pos = compute_node_layout(case.nodes, width=w, height=h, margin=75.0)
 
-        remaining_set: set[str] = set()
-        for tf in frame.trucks.values():
-            remaining_set.update(tf.remaining_edge_ids)
+        highlighted = route_edge_ids(frame)
 
         # Draw edges: closed in red, remaining path highlighted in amber/blue, open in slate.
         for eid in sorted(case.edges.keys()):
@@ -572,7 +588,7 @@ def launch_tk_demo(
             x2, y2 = pos[edge.to_node]
 
             is_closed = eid in frame.closed_edge_ids
-            is_rem = eid in remaining_set
+            is_rem = eid in highlighted
             if is_closed:
                 color = "#dc2626"
                 width_px = 3
@@ -586,8 +602,17 @@ def launch_tk_demo(
                 width_px = 2
                 dash = None
 
-            canvas.create_line(x1, y1, x2, y2, fill=color, width=width_px, dash=dash, arrow=tk.LAST, arrowshape=(10, 12, 4))
-            mx, my = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+            dx, dy = x2 - x1, y2 - y1
+            length = math.hypot(dx, dy) or 1.0
+            ux, uy = dx / length, dy / length
+            sx, sy = -uy * 6.5, ux * 6.5
+            inset = min(24.0, length / 4.0)
+            canvas.create_line(
+                x1 + sx + ux * inset, y1 + sy + uy * inset,
+                x2 + sx - ux * inset, y2 + sy - uy * inset,
+                fill=color, width=width_px, dash=dash, arrow=tk.LAST, arrowshape=(10, 12, 4),
+            )
+            mx, my = (x1 + x2) / 2.0 - uy * 20.0, (y1 + y2) / 2.0 + ux * 20.0
             label_bg = "#fee2e2" if is_closed else ("#fef3c7" if is_rem else "#f8fafc")
             canvas.create_rectangle(mx - 22, my - 9, mx + 22, my + 9, fill=label_bg, outline="")
             canvas.create_text(mx, my, text=eid, fill=color, font=("TkFixedFont", 8, "bold" if (is_closed or is_rem) else "normal"))
@@ -678,6 +703,8 @@ def _create_simulator_for_case(
     reference_plan: bool,
 ) -> tuple[Callable[[], _HasSnapshotAndStep], Any | None]:
     """Build a fresh Simulator factory using project modules if available, or sample fallback."""
+    if reference_plan and case.id != "edge_closure_detour":
+        raise ValueError("--reference-plan is only available for edge_closure_detour; use --strategy for other cases")
     try:
         from .routing import AStarRouter  # type: ignore[no-redef]
         from .simulation import Simulator  # type: ignore[no-redef]
@@ -767,15 +794,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    m = _load_models_module()
-    case = _load_case_arg(args.case, m)
-    factory, _ = _create_simulator_for_case(
-        case,
-        m,
-        strategy=args.strategy,
-        reference_plan=args.reference_plan,
-    )
-    sim = factory()
+    try:
+        m = _load_models_module()
+        case = _load_case_arg(args.case, m)
+        factory, _ = _create_simulator_for_case(
+            case,
+            m,
+            strategy=args.strategy,
+            reference_plan=args.reference_plan,
+        )
+        sim = factory()
+    except (OSError, ValueError) as error:
+        parser.exit(2, f"{parser.prog}: error: {error}\n")
 
     if args.text:
         run_text_demo(case, sim)
@@ -783,7 +813,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         launch_tk_demo(case, sim, restart_factory=factory)
-    except tk.TclError if "tk" in sys.modules else Exception:  # type: ignore[misc]
+    except _TkUnavailable as error:
+        print(f"Tkinter unavailable: {error}. Showing the simulation in text mode.", file=sys.stderr)
         run_text_demo(case, sim)
     return 0
 

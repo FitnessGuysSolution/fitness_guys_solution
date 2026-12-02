@@ -184,9 +184,7 @@ def _render_frame_pillow(
     )
     pos = {nid: (x + 16.0, y + map_top) for nid, (x, y) in pos_raw.items()}
 
-    remaining_set: set[str] = set()
-    for tf in frame.trucks.values():
-        remaining_set.update(tf.remaining_edge_ids)
+    remaining_set = demo.route_edge_ids(frame)
 
     # Edges and separated labels
     for eid in sorted(case.edges.keys()):

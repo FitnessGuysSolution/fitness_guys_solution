@@ -1,5 +1,7 @@
 import io
 import unittest
+from contextlib import redirect_stderr
+from unittest.mock import patch
 
 from participant3_support import load_components
 from scooter_rebalance import demo
@@ -70,6 +72,25 @@ def _fixed_plan():
 
 
 class DemoDisplayTests(unittest.TestCase):
+    def test_map_highlights_the_active_edge_and_remaining_route(self):
+        case = _control_case()
+        sim = simulation.Simulator(case, _fixed_plan(), _control_paths(case))
+        sim.step()
+        sim.step()
+        frame = sim.step()
+        self.assertEqual(demo.route_edge_ids(frame), {"X_C", "C_D", "B_D"})
+
+    def test_startup_error_is_not_treated_as_missing_tk(self):
+        with patch.object(demo, "launch_tk_demo", side_effect=ValueError("drawing failed")):
+            with self.assertRaisesRegex(ValueError, "drawing failed"):
+                demo.main(["--reference-plan"])
+
+    def test_missing_case_is_reported_by_the_cli(self):
+        with redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit) as result:
+            demo.main(["--case", "nonexistent-case.json", "--text"])
+        self.assertEqual(result.exception.code, 2)
+        self.assertIn("nonexistent-case.json", stderr.getvalue())
+
     def test_edge_closure_detour_text_and_layout(self):
         case = _control_case()
         sim = simulation.Simulator(case, _fixed_plan(), _control_paths(case))

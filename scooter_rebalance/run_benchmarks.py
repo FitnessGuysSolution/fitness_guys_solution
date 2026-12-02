@@ -104,8 +104,8 @@ def _run_strategy(case: Case, raw: dict, method: str, evaluate: Callable) -> _Ou
                     raise ValueError(f"Evaluator and simulator disagree on {metric}: {checked[metric]} vs {row[metric]}")
             row.update(status="ok", complete=True)
             solution = candidate
-    except _CASE_ERRORS as error:
-        row["error"] = str(error)
+    except Exception as error:
+        row["error"] = str(error) or type(error).__name__
     row["runtime_ms"] = (perf_counter() - start) * 1000
     return _Outcome(row, solution)
 

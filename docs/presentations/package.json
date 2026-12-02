@@ -1,0 +1,17 @@
+{
+  "name": "presentation-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check:assets": "node scripts/build.mjs --check"
+  },
+  "dependencies": {
+    "image-size": "2.3.0",
+    "pptxgenjs": "4.0.1"
+  }
+}

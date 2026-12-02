@@ -128,11 +128,12 @@ python3 -B -m unittest discover -s tests -v
 
 ## Run and verify the full benchmark
 
-Pass the extracted folder containing `manifest.json`, `benchmark.py`, and `cases/`. The paths below match the shared Windows workspace and work in PowerShell with Python 3.10+:
+In PowerShell with Python 3.10+, set `$bench` to the extracted folder that
+contains `manifest.json`, `benchmark.py`, and `cases/`.
 
 ```powershell
-$bench = "../benchmarks_v2/benchmarks_v2"
-python -B -m scooter_rebalance.run_benchmarks --benchmark-dir $bench --output results/smoke.csv --case-id edge_closure_detour --case-id hard_morning_s101 --solutions-dir results/solutions
+$bench = "PATH_TO_EXTRACTED_BENCHMARKS_V2"
+python -B -m scooter_rebalance.run_benchmarks --benchmark-dir $bench --output results/smoke.csv --case-id edge_closure_detour --case-id easy_daytime_s11 --case-id medium_daytime_s11 --case-id hard_daytime_s11 --case-id hard_morning_s101 --solutions-dir results/solutions
 python -B -m scooter_rebalance.run_benchmarks --benchmark-dir $bench --output results/v2.csv
 ```
 

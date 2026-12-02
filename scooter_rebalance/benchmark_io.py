@@ -125,7 +125,8 @@ def parse_case(raw: dict) -> Case:
         node_id = _reference(item.get("node_id"), f"{label}.node_id", nodes)
         available = _count(item.get("available"), f"{label}.available")
         target = _count(item.get("target"), f"{label}.target")
-        stations[station_id] = Station(station_id, node_id, available, target)
+        kind = item.get("kind")
+        stations[station_id] = Station(station_id, node_id, available, target, kind if isinstance(kind, str) else None)
     stock = sum(station.available for station in stations.values())
     if not 150 <= stock <= 200:
         raise ValueError("stations.available must total 150–200 scooters")

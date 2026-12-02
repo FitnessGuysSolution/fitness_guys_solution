@@ -1,10 +1,11 @@
 import io
 import unittest
 from contextlib import redirect_stderr
+from dataclasses import replace
 from unittest.mock import patch
 
 from participant3_support import load_components
-from scooter_rebalance import demo
+from scooter_rebalance import demo, demo_view
 
 models, _, simulation = load_components()
 
@@ -78,7 +79,7 @@ class DemoDisplayTests(unittest.TestCase):
         sim.step()
         sim.step()
         frame = sim.step()
-        self.assertEqual(demo.route_edge_ids(frame), {"X_C", "C_D", "B_D"})
+        self.assertEqual(demo_view.van_route_edges(frame.trucks["v0"]), ("X_C", "C_D"))
 
     def test_startup_error_is_not_treated_as_missing_tk(self):
         with patch.object(demo, "launch_tk_demo", side_effect=ValueError("drawing failed")):
@@ -101,12 +102,12 @@ class DemoDisplayTests(unittest.TestCase):
         self.assertTrue(res.complete)
         self.assertAlmostEqual(res.distance_km, 4.9)
         self.assertEqual(res.makespan_minutes, 8)
-        self.assertIn("Minute: 1", output)
-        self.assertIn("X_D", output)
-        self.assertIn("Minute: 2", output)
-        self.assertIn("X_C -> C_D", output)
+        self.assertIn("1 min | Road closed", output)
+        self.assertIn("2 min | Van 1 found a detour", output)
+        self.assertIn("From Main Junction to Town Square via Park Junction.", output)
         self.assertIn("4.9 km", output)
-        self.assertIn("8 min", output)
+        self.assertIn("8 min | All deliveries complete", output)
+        self.assertNotRegex(output, r"\b(?:v0|v1|A_X|X_D|X_C|C_D)\b")
 
         layout = demo.compute_node_layout(case.nodes)
         self.assertEqual(set(layout.keys()), set(case.nodes.keys()))
@@ -118,6 +119,33 @@ class DemoDisplayTests(unittest.TestCase):
         cx, cy = 200.0, 200.0
         radii = [((x - cx) ** 2 + (y - cy) ** 2) ** 0.5 for x, y in layout.values()]
         self.assertTrue(all(abs(r - radii[0]) < 1e-6 for r in radii))
+
+    def test_dense_map_keeps_labels_within_bounds_and_uses_readable_station_names(self):
+        nodes = {f"n{i:03}": models.Node(f"n{i:03}", i % 8, i // 8) for i in range(64)}
+        stations = {
+            f"s{i:03}": models.Station(f"s{i:03}", nid, 3, 5, "transit" if i % 2 else "residential")
+            for i, nid in enumerate(nodes)
+        }
+        case = replace(_control_case(), id="hard_daytime_s11", nodes=nodes, edges={}, stations=stations,
+                       trucks={}, events=())
+        frame = models.SimulationFrame(0, {sid: s.available for sid, s in stations.items()}, frozenset(), {}, (), ())
+        names = demo_view.PlaceNames(case)
+        self.assertEqual(names.stations["s000"], "Maple Homes")
+        self.assertEqual(names.stations["s001"], "Central Station")
+        self.assertEqual(len(set(names.stations.values())), len(stations))
+        for width, height in ((420, 345), (850, 580)):
+            label_height = 42
+            positions = demo.compute_node_layout(nodes, width, height, demo_view.map_margin(width, height, label_height))
+            labels = demo_view.map_labels(case, frame, names, positions, width, height, label_height,
+                                            lambda title, detail: len(title) * 7)
+            self.assertTrue(labels)
+            for index, label in enumerate(labels):
+                bounds = label.bounds
+                self.assertGreaterEqual(bounds.left, 0)
+                self.assertGreaterEqual(bounds.top, 0)
+                self.assertLessEqual(bounds.right, width)
+                self.assertLessEqual(bounds.bottom, height)
+                self.assertFalse(any(bounds.intersects(other.bounds) for other in labels[index + 1:]))
 
 
 if __name__ == "__main__":

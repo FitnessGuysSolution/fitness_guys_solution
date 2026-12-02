@@ -24,9 +24,19 @@ Run the road closure scenario with the fixed reference plan:
 python3 -B -m scooter_rebalance.demo --case tests/fixtures/edge_closure_detour.json --reference-plan
 ```
 
-The graphical demo uses Tkinter. Add `--text` to print simulation frames in the
-terminal. For a different benchmark case, pass its path to `--case` and use
-`--strategy earliest` or `--strategy distance` in place of `--reference-plan`.
+The English dashboard uses Tkinter. Click **Play** to advance automatically or
+use **Previous step** and **Next step** to review one event at a time. A manual
+step pauses playback and shows the map, metrics and activity at that moment.
+**Activity** explains road closures, pickups, deliveries and detours. The
+**Vans** tab shows loads and assignments.
+Map badges show station numbers such as **01**, and the **Stations** tab lists
+them as **Station 01**, including labels omitted on dense maps where they would
+overlap. A station marker opens its details. The simulator and benchmark JSON
+use the original identifiers.
+
+Add `--text` for the same activity in the terminal. For a different benchmark
+case, pass its path to `--case` and use `--strategy earliest` or
+`--strategy distance` in place of `--reference-plan`.
 
 ## Run the road closure example from Python
 
@@ -109,6 +119,28 @@ generate `solution.json`.
 python3 -B -m unittest discover -s tests -v
 ```
 
+## Run and verify the full benchmark
+
+Pass the extracted folder containing `manifest.json`, `benchmark.py`, and `cases/`. The paths below match the shared Windows workspace and work in PowerShell with Python 3.10+:
+
+```powershell
+$bench = "../benchmarks_v2/benchmarks_v2"
+python -B -m scooter_rebalance.run_benchmarks --benchmark-dir $bench --output results/smoke.csv --case-id edge_closure_detour --case-id hard_morning_s101 --solutions-dir results/solutions
+python -B -m scooter_rebalance.run_benchmarks --benchmark-dir $bench --output results/v2.csv
+```
+
+The runner tries both strategies and replays completed plans with the official
+evaluator. Each scenario gets two candidate rows and a `selected` row for the
+verified plan with the shortest total distance, using makespan to break ties.
+The runner returns a nonzero exit code if a scenario has no verified plan or if a
+candidate raises an error. The optional JSON exports contain actual `edge_ids`
+and can be verified independently:
+
+```powershell
+python -B "$bench/benchmark.py" evaluate "$bench/cases/edge_closure_detour.json" results/solutions/edge_closure_detour.selected.json
+```
+
 In the 1,000-case benchmark v2 integration run, the official evaluator
 accepted 999 complete results with `distance` and 1,000 with `earliest`.
-`hard_morning_s101` completed with `earliest`.
+All 1,000 scenarios had a verified `selected` plan. `hard_morning_s101`
+completed with `earliest`.

@@ -1,790 +1,505 @@
-"""Visualization for precomputed or live simulation snapshots (Participant 4)."""
+"""Live Tkinter dashboard and English text playback for the scooter simulation."""
 
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import sys
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Callable
+
+from .benchmark_io import load_case
+from .demo_view import (
+    Activity, BALANCED, BLUE, CLOSED, GRID, INK, MAP_BG, MUTED, ROAD, SURPLUS,
+    PlaceNames, amount, compute_node_layout, finish_activity, frame_activity, map_labels, map_margin,
+    number, scenario_title, station_state, truck_positions, van_location, van_route_edges, van_status,
+)
+from .greedy import plan_greedy
+from .models import Case, Plan, SimulationFrame, SimulationResult, Trip
+from .routing import AStarRouter
+from .simulation import Simulator
+
+PAGE = "#f3f6fc"
+WHITE = "#ffffff"
+BORDER = "#dce6f3"
 
 
-class _HasSnapshotAndStep(Protocol):
-    @property
-    def done(self) -> bool: ...
-    def snapshot(self) -> Any: ...
-    def step(self) -> Any | None: ...
-    def result(self) -> Any: ...
+class _TkUnavailable(RuntimeError):
+    """Tkinter or its display is unavailable on this machine."""
 
 
-# Fallback dataclass types used only if scooter_rebalance.models is not yet importable.
-@dataclass(frozen=True)
-class _FallbackNode:
-    id: str
-    x_km: float | None = None
-    y_km: float | None = None
+def load_demo_case(path: str | None = None) -> Case:
+    default = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "edge_closure_detour.json"
+    return load_case(path if path is not None else default)
 
 
-@dataclass(frozen=True)
-class _FallbackEdge:
-    id: str
-    from_node: str
-    to_node: str
-    distance_km: float
-    travel_minutes: dict[str, float]
-
-
-@dataclass(frozen=True)
-class _FallbackStation:
-    id: str
-    node_id: str
-    available: int
-    target: int
-
-
-@dataclass(frozen=True)
-class _FallbackTruck:
-    id: str
-    start_node_id: str
-    capacity: int
-    initial_load: int
-
-
-@dataclass(frozen=True)
-class _FallbackClosureEvent:
-    at_minute: float
-    edge_ids: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class _FallbackCase:
-    id: str
-    difficulty: str
-    period: str
-    deadline_minutes: float
-    nodes: dict[str, Any]
-    edges: dict[str, Any]
-    stations: dict[str, Any]
-    trucks: dict[str, Any]
-    events: tuple[Any, ...]
-
-
-@dataclass(frozen=True)
-class _FallbackTrip:
-    pickup_station_id: str
-    drop_station_id: str
-    count: int
-
-
-@dataclass(frozen=True)
-class _FallbackPathResult:
-    edge_ids: tuple[str, ...]
-    minutes: float
-    distance_km: float
-
-
-@dataclass(frozen=True)
-class _FallbackTraversal:
-    edge_id: str
-    depart_minute: float
-    arrive_minute: float
-
-
-@dataclass(frozen=True)
-class _FallbackVisit:
-    station_id: str
-    at_minute: float
-    pickup: int
-    drop: int
-    load_after: int
-    edge_ids: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class _FallbackReroute:
-    at_minute: float
-    node_id: str
-    station_id: str
-    old_edge_ids: tuple[str, ...]
-    new_edge_ids: tuple[str, ...] | None
-
-
-@dataclass(frozen=True)
-class _FallbackTruckTrace:
-    truck_id: str
-    traversals: tuple[Any, ...]
-    visits: tuple[Any, ...]
-    reroutes: tuple[Any, ...]
-    finish_minute: float
-    load: int
-    pending_stops: int
-
-
-@dataclass(frozen=True)
-class _FallbackSimulationResult:
-    traces: dict[str, Any]
-    final_stock: dict[str, int]
-    complete: bool
-    unmet_target: int
-    distance_km: float
-    makespan_minutes: float
-    errors: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class _FallbackTruckFrame:
-    node_id: str | None
-    active_edge: Any
-    load: int
-    remaining_edge_ids: tuple[str, ...]
-    visits: tuple[Any, ...]
-    status: str
-
-
-@dataclass(frozen=True)
-class _FallbackSimulationFrame:
-    minute: float
-    station_stock: dict[str, int]
-    closed_edge_ids: frozenset[str]
-    trucks: dict[str, Any]
-    applied_closures: tuple[Any, ...]
-    reroutes: tuple[tuple[str, Any], ...]
-
-
-def _load_models_module() -> Any:
-    try:
-        from . import models as m  # type: ignore[no-redef]
-        return m
-    except ImportError:
-        pass
-
-    mod = type("_FallbackModels", (), {})()
-    mod.Node = _FallbackNode
-    mod.Edge = _FallbackEdge
-    mod.Station = _FallbackStation
-    mod.Truck = _FallbackTruck
-    mod.ClosureEvent = _FallbackClosureEvent
-    mod.Case = _FallbackCase
-    mod.Trip = _FallbackTrip
-    mod.PathResult = _FallbackPathResult
-    mod.Traversal = _FallbackTraversal
-    mod.Visit = _FallbackVisit
-    mod.Reroute = _FallbackReroute
-    mod.TruckTrace = _FallbackTruckTrace
-    mod.SimulationResult = _FallbackSimulationResult
-    mod.TruckFrame = _FallbackTruckFrame
-    mod.SimulationFrame = _FallbackSimulationFrame
-    mod.EPS = 1e-9
-    return mod
-
-
-def compute_node_layout(
-    nodes: dict[str, Any],
-    width: float = 680.0,
-    height: float = 460.0,
-    margin: float = 70.0,
-) -> dict[str, tuple[float, float]]:
-    """Return screen (x, y) coordinates; place nodes deterministically on a circle if missing."""
-    if not nodes:
-        return {}
-
-    node_ids = sorted(nodes.keys())
-    has_all_coords = all(
-        nodes[nid].x_km is not None
-        and nodes[nid].y_km is not None
-        and math.isfinite(float(nodes[nid].x_km))
-        and math.isfinite(float(nodes[nid].y_km))
-        for nid in node_ids
-    )
-
-    usable_w = max(120.0, width - 2 * margin)
-    usable_h = max(120.0, height - 2 * margin)
-
-    if not has_all_coords:
-        cx = width / 2.0
-        cy = height / 2.0
-        radius = min(usable_w, usable_h) / 2.0
-        n = len(node_ids)
-        positions: dict[str, tuple[float, float]] = {}
-        for idx, nid in enumerate(node_ids):
-            angle = -math.pi / 2.0 + (2.0 * math.pi * idx / n)
-            positions[nid] = (
-                cx + radius * math.cos(angle),
-                cy + radius * math.sin(angle),
-            )
-        return positions
-
-    xs = [float(nodes[nid].x_km) for nid in node_ids]
-    ys = [float(nodes[nid].y_km) for nid in node_ids]
-    min_x, max_x = min(xs), max(xs)
-    min_y, max_y = min(ys), max(ys)
-    span_x = max_x - min_x
-    span_y = max_y - min_y
-
-    positions = {}
-    for nid in node_ids:
-        px = float(nodes[nid].x_km)
-        py = float(nodes[nid].y_km)
-        nx = 0.5 if span_x == 0.0 else (px - min_x) / span_x
-        # Invert y so larger y_km sits higher on screen.
-        ny = 0.5 if span_y == 0.0 else 1.0 - (py - min_y) / span_y
-        positions[nid] = (margin + nx * usable_w, margin + ny * usable_h)
-    return positions
-
-
-def collect_reroute_history(
-    frame: Any,
-    history: list[tuple[str, Any]] | None = None,
-) -> list[tuple[str, Any]]:
-    """Accumulate reroute entries across steps without mutating caller list by default."""
-    out = list(history) if history is not None else []
-    seen = {(tid, r.at_minute, r.node_id, r.station_id, r.old_edge_ids, r.new_edge_ids) for tid, r in out}
-    for tid, reroute in getattr(frame, "reroutes", ()):
-        key = (
-            tid,
-            reroute.at_minute,
-            reroute.node_id,
-            reroute.station_id,
-            reroute.old_edge_ids,
-            reroute.new_edge_ids,
-        )
-        if key not in seen:
-            seen.add(key)
-            out.append((tid, reroute))
-    return out
-
-
-def format_frame_text(
-    case: Any,
-    frame: Any,
-    reroute_history: list[tuple[str, Any]] | None = None,
-    result: Any | None = None,
-) -> str:
-    """Render a SimulationFrame (and optional SimulationResult) as readable text."""
-    lines: list[str] = []
-    lines.append(
-        f"=== Case: {case.id} ({case.difficulty}, {case.period}) | Minute: {frame.minute:g} "
-        f"| Deadline: {case.deadline_minutes:g} ==="
-    )
-
-    closed_sorted = sorted(frame.closed_edge_ids)
-    lines.append(f"Closed edges: {', '.join(closed_sorted) if closed_sorted else 'none'}")
-
-    if frame.applied_closures:
-        closures_desc = "; ".join(
-            f"t={ev.at_minute:g}: {list(ev.edge_ids)}" for ev in frame.applied_closures
-        )
-        lines.append(f"Applied closures this step: {closures_desc}")
-
-    station_parts: list[str] = []
-    for sid in sorted(case.stations.keys()):
-        st = case.stations[sid]
-        cur = frame.station_stock.get(sid, st.available)
-        station_parts.append(f"{sid}@{st.node_id}: {cur}/{st.target}")
-    lines.append("Stations (cur/target): " + (" | ".join(station_parts) if station_parts else "none"))
-
-    lines.append("Trucks:")
-    for tid in sorted(frame.trucks.keys()):
-        tf = frame.trucks[tid]
-        loc = tf.node_id if tf.node_id is not None else f"edge:{tf.active_edge.edge_id}"
-        rem = " -> ".join(tf.remaining_edge_ids) if tf.remaining_edge_ids else "-"
-        lines.append(f"  [{tid}] status={tf.status} loc={loc} load={tf.load} remaining=[{rem}]")
-        if tf.visits:
-            for idx, v in enumerate(tf.visits, start=1):
-                edges_str = ",".join(v.edge_ids) if v.edge_ids else "[]"
-                lines.append(
-                    f"    stop {idx}: station={v.station_id} t={v.at_minute:g} "
-                    f"pickup={v.pickup} drop={v.drop} load_after={v.load_after} edges=[{edges_str}]"
-                )
-        else:
-            lines.append("    stops: (no visits yet)")
-
-    all_reroutes = reroute_history if reroute_history is not None else list(frame.reroutes)
-    lines.append("Reroute log:")
-    if all_reroutes:
-        for tid, r in all_reroutes:
-            old_s = " -> ".join(r.old_edge_ids) if r.old_edge_ids else "none"
-            new_s = " -> ".join(r.new_edge_ids) if r.new_edge_ids else "NO PATH"
-            lines.append(
-                f"  t={r.at_minute:g} truck={tid} node={r.node_id} station={r.station_id}: "
-                f"[{old_s}] => [{new_s}]"
-            )
+def simulator_factory(
+    case: Case, strategy: str, reference_plan: bool,
+) -> tuple[Callable[[], Simulator], Plan]:
+    router = AStarRouter(case)
+    if reference_plan:
+        if case.id != "edge_closure_detour":
+            raise ValueError("--reference-plan is only available for the road closure demonstration; use --strategy for other cases")
+        plan = {"v0": (Trip("a", "d", 6),), "v1": (Trip("b", "d", 6),)}
     else:
-        lines.append("  (none)")
-
-    if result is not None:
-        lines.append(
-            f"RESULT: complete={result.complete} | distance_km={result.distance_km:.1f} km "
-            f"| makespan_minutes={result.makespan_minutes:g} min | unmet_target={result.unmet_target}"
-        )
-        if result.errors:
-            lines.append("ERRORS: " + "; ".join(result.errors))
-
-    return "\n".join(lines)
+        plan = plan_greedy(case, router.find_path, strategy=strategy)
+    return lambda: Simulator(case, plan, router.find_path), plan
 
 
-def build_sample_frames_and_case(m: Any) -> tuple[Any, list[Any], Any]:
-    """Build fallback edge_closure_detour case and sample SimulationFrames when Simulator is absent."""
-    nodes = {nid: m.Node(nid, None, None) for nid in ("A", "B", "C", "D", "X")}
-    raw_edges = [
-        ("A_X", "A", "X", 1.0, 2.0),
-        ("X_A", "X", "A", 1.0, 2.0),
-        ("X_D", "X", "D", 1.0, 2.0),
-        ("D_X", "D", "X", 1.0, 2.0),
-        ("X_C", "X", "C", 1.2, 3.0),
-        ("C_X", "C", "X", 1.2, 3.0),
-        ("C_D", "C", "D", 1.2, 3.0),
-        ("D_C", "D", "C", 1.2, 3.0),
-        ("B_D", "B", "D", 1.5, 3.0),
-        ("D_B", "D", "B", 1.5, 3.0),
-    ]
-    edges = {
-        eid: m.Edge(eid, src, dst, dist_km, {"morning": mins, "daytime": mins, "evening": mins, "night": mins})
-        for eid, src, dst, dist_km, mins in raw_edges
-    }
-    stations = {
-        "a": m.Station("a", "A", 6, 0),
-        "b": m.Station("b", "B", 6, 0),
-        "d": m.Station("d", "D", 138, 150),
-    }
-    trucks = {
-        "v0": m.Truck("v0", "A", 10, 0),
-        "v1": m.Truck("v1", "B", 10, 0),
-    }
-    events = (m.ClosureEvent(1.0, ("X_D", "D_X")),)
-    case = m.Case("edge_closure_detour", "edge", "morning", 180.0, nodes, edges, stations, trucks, events)
-
-    f0 = m.SimulationFrame(
-        minute=0.0,
-        station_stock={"a": 6, "b": 6, "d": 138},
-        closed_edge_ids=frozenset(),
-        trucks={
-            "v0": m.TruckFrame("A", None, 0, (), (), "waiting"),
-            "v1": m.TruckFrame("B", None, 0, (), (), "waiting"),
-        },
-        applied_closures=(),
-        reroutes=(),
-    )
-    f1 = m.SimulationFrame(
-        minute=1.0,
-        station_stock={"a": 0, "b": 0, "d": 138},
-        closed_edge_ids=frozenset({"X_D", "D_X"}),
-        trucks={
-            "v0": m.TruckFrame(None, m.Traversal("A_X", 0.0, 2.0), 6, ("X_D",), (m.Visit("a", 0.0, 6, 0, 6, ()),), "moving"),
-            "v1": m.TruckFrame(None, m.Traversal("B_D", 0.0, 3.0), 6, ("B_D",), (m.Visit("b", 0.0, 6, 0, 6, ()),), "moving"),
-        },
-        applied_closures=(m.ClosureEvent(1.0, ("X_D", "D_X")),),
-        reroutes=(),
-    )
-    reroute_x = m.Reroute(2.0, "X", "d", ("X_D",), ("X_C", "C_D"))
-    f2 = m.SimulationFrame(
-        minute=2.0,
-        station_stock={"a": 0, "b": 0, "d": 138},
-        closed_edge_ids=frozenset({"X_D", "D_X"}),
-        trucks={
-            "v0": m.TruckFrame("X", None, 6, ("X_C", "C_D"), (m.Visit("a", 0.0, 6, 0, 6, ()),), "waiting"),
-            "v1": m.TruckFrame(None, m.Traversal("B_D", 0.0, 3.0), 6, ("B_D",), (m.Visit("b", 0.0, 6, 0, 6, ()),), "moving"),
-        },
-        applied_closures=(),
-        reroutes=(("v0", reroute_x),),
-    )
-    f_end = m.SimulationFrame(
-        minute=8.0,
-        station_stock={"a": 0, "b": 0, "d": 150},
-        closed_edge_ids=frozenset({"X_D", "D_X"}),
-        trucks={
-            "v0": m.TruckFrame(
-                "D",
-                None,
-                0,
-                (),
-                (
-                    m.Visit("a", 0.0, 6, 0, 6, ()),
-                    m.Visit("d", 8.0, 0, 6, 0, ("A_X", "X_C", "C_D")),
-                ),
-                "finished",
-            ),
-            "v1": m.TruckFrame(
-                "D",
-                None,
-                0,
-                (),
-                (
-                    m.Visit("b", 0.0, 6, 0, 6, ()),
-                    m.Visit("d", 3.0, 0, 6, 0, ("B_D",)),
-                ),
-                "finished",
-            ),
-        },
-        applied_closures=(),
-        reroutes=(),
-    )
-    res = m.SimulationResult(
-        traces={
-            "v0": m.TruckTrace(
-                "v0",
-                (
-                    m.Traversal("A_X", 0.0, 2.0),
-                    m.Traversal("X_C", 2.0, 5.0),
-                    m.Traversal("C_D", 5.0, 8.0),
-                ),
-                f_end.trucks["v0"].visits,
-                (reroute_x,),
-                8.0,
-                0,
-                0,
-            ),
-            "v1": m.TruckTrace(
-                "v1",
-                (m.Traversal("B_D", 0.0, 3.0),),
-                f_end.trucks["v1"].visits,
-                (),
-                3.0,
-                0,
-                0,
-            ),
-        },
-        final_stock={"a": 0, "b": 0, "d": 150},
-        complete=True,
-        unmet_target=0,
-        distance_km=4.9,
-        makespan_minutes=8.0,
-        errors=(),
-    )
-    return case, [f0, f1, f2, f_end], res
+@dataclass(frozen=True)
+class _PlaybackFrame:
+    frame: SimulationFrame
+    result: SimulationResult | None
+    activity_end: int
 
 
-class _SampleFrameRunner:
-    """Fallback runner when Simulator from participant 3 is not yet available."""
+class Playback:
+    """Review recorded snapshots; run the simulator only past the latest snapshot."""
 
-    def __init__(self, frames: list[Any], result: Any):
-        self._frames = frames
-        self._result = result
-        self._idx = 0
+    def __init__(self, case: Case, simulator: Simulator):
+        self.case = case
+        self.names = PlaceNames(case)
+        self.reset(simulator)
+
+    def reset(self, simulator: Simulator) -> None:
+        self._simulator = simulator
+        result = simulator.result() if simulator.done else None
+        self._activity = [finish_activity(result, self.names) if result is not None else
+                          Activity(0, "Ready to dispatch", "Start playback or step through the deliveries.")]
+        self._history = [_PlaybackFrame(simulator.snapshot(), result, len(self._activity))]
+        self._position = 0
+
+    @property
+    def frame(self) -> SimulationFrame:
+        return self._history[self._position].frame
+
+    @property
+    def result(self) -> SimulationResult | None:
+        return self._history[self._position].result
+
+    @property
+    def activity(self) -> list[Activity]:
+        return self._activity[:self._history[self._position].activity_end]
 
     @property
     def done(self) -> bool:
-        return self._idx >= len(self._frames) - 1
+        return self.result is not None
 
-    def snapshot(self) -> Any:
-        return self._frames[self._idx]
+    @property
+    def can_go_back(self) -> bool:
+        return self._position > 0
 
-    def step(self) -> Any | None:
+    def previous_step(self) -> None:
+        if self.can_go_back:
+            self._position -= 1
+
+    def step(self) -> list[Activity]:
         if self.done:
-            return None
-        self._idx += 1
-        return self._frames[self._idx]
+            return []
+        if self._position + 1 < len(self._history):
+            start = self._history[self._position].activity_end
+            self._position += 1
+            return self._activity[start:self._history[self._position].activity_end]
 
-    def result(self) -> Any:
-        return self._result
+        frame = self._simulator.step()
+        if frame is None:
+            return []
+        result = self._simulator.result() if self._simulator.done else None
+        events = frame_activity(self.case, self.names, self.frame, frame, result)
+        self._activity.extend(events)
+        self._history.append(_PlaybackFrame(frame, result, len(self._activity)))
+        self._position += 1
+        return events
 
 
-def run_text_demo(
-    case: Any,
-    simulator: _HasSnapshotAndStep,
-    *,
-    out_stream: Any = sys.stdout,
-) -> Any:
-    """Run step-by-step text output from initial snapshot() through done + result()."""
-    reroute_history: list[tuple[str, Any]] = []
-    current = simulator.snapshot()
-    reroute_history = collect_reroute_history(current, reroute_history)
-    res = simulator.result() if simulator.done else None
-    print(format_frame_text(case, current, reroute_history, res), file=out_stream)
+def run_text_demo(case: Case, simulator: Simulator, *, out_stream=None):
+    """Print a narrated replay of the same events shown in the Activity panel."""
+    if out_stream is None:
+        out_stream = sys.stdout
+    playback = Playback(case, simulator)
 
-    while not simulator.done:
-        nxt = simulator.step()
-        if nxt is None:
-            break
-        current = nxt
-        reroute_history = collect_reroute_history(current, reroute_history)
-        res = simulator.result() if simulator.done else None
-        print("-" * 60, file=out_stream)
-        print(format_frame_text(case, current, reroute_history, res), file=out_stream)
+    def print_events(events: list[Activity]) -> None:
+        for event in events:
+            detail = f" — {event.detail}" if event.detail else ""
+            print(f"{number(event.minute)} min | {event.title}{detail}", file=out_stream)
 
-    return simulator.result() if simulator.done else None
+    print(f"{scenario_title(case)} · Deadline {number(case.deadline_minutes)} min", file=out_stream)
+    print_events(playback.activity)
+    while not playback.done:
+        print_events(playback.step())
+    return playback.result
+
+
+def _draw_network(canvas, playback: Playback, title_font, detail_font, selected, select_station):
+    case, frame, names = playback.case, playback.frame, playback.names
+    width, height = canvas.winfo_width(), canvas.winfo_height()
+    if width <= 30 or height <= 30:
+        return
+    canvas.delete("all")
+    for x in range(0, width, 32):
+        canvas.create_line(x, 0, x, height, fill=GRID)
+    for y in range(0, height, 32):
+        canvas.create_line(0, y, width, y, fill=GRID)
+
+    label_height = title_font.metrics("linespace") + detail_font.metrics("linespace") + 12
+    positions = compute_node_layout(case.nodes, width, height, margin=map_margin(width, height, label_height))
+    roads = defaultdict(list)
+    for edge in case.edges.values():
+        roads[tuple(sorted((edge.from_node, edge.to_node)))].append(edge)
+
+    for (start, end), edges in roads.items():
+        one_way = len({(edge.from_node, edge.to_node) for edge in edges}) == 1
+        if one_way:
+            start, end = edges[0].from_node, edges[0].to_node
+        line = (*positions[start], *positions[end])
+        canvas.create_line(*line, fill=WHITE, width=6)
+        canvas.create_line(*line, fill=ROAD, width=2, arrow="last" if one_way else "none")
+
+    for index, (tid, truck) in enumerate(sorted(frame.trucks.items())):
+        for edge_id in van_route_edges(truck):
+            edge = case.edges[edge_id]
+            x1, y1 = positions[edge.from_node]
+            x2, y2 = positions[edge.to_node]
+            length = math.hypot(x2 - x1, y2 - y1) or 1
+            offset = 2 if index == 0 else (3 + index) * (-1 if index % 2 else 1)
+            sx, sy = -(y2 - y1) / length * offset, (x2 - x1) / length * offset
+            canvas.create_line(x1 + sx, y1 + sy, x2 + sx, y2 + sy, fill=names.colors[tid], width=3)
+
+    for (start, end), edges in roads.items():
+        blocked = [edge for edge in edges if edge.id in frame.closed_edge_ids]
+        if len(blocked) == len(edges):
+            canvas.create_line(*positions[start], *positions[end], fill=CLOSED, width=3, dash=(6, 5))
+            continue
+        for edge in blocked:
+            x1, y1 = positions[edge.from_node]
+            x2, y2 = positions[edge.to_node]
+            length = math.hypot(x2 - x1, y2 - y1) or 1
+            sx, sy = -(y2 - y1) * 5 / length, (x2 - x1) * 5 / length
+            canvas.create_line(x1 + sx, y1 + sy, x2 + sx, y2 + sy, fill=CLOSED, width=3, dash=(6, 5), arrow="last")
+
+    stations_by_node = defaultdict(list)
+    for station in case.stations.values():
+        stations_by_node[station.node_id].append(station)
+    for nid, (x, y) in positions.items():
+        stations = stations_by_node[nid]
+        if not stations:
+            canvas.create_oval(x - 4, y - 4, x + 4, y + 4, fill=MUTED, outline=WHITE)
+            continue
+        station = next((item for item in stations if item.id == selected), stations[0])
+        _, color = station_state(frame.station_stock[station.id], station.target)
+        tag = f"place:{station.id}"
+        if station.id == selected:
+            canvas.create_oval(x - 14, y - 14, x + 14, y + 14, outline=color, width=1, tags=tag)
+        canvas.create_oval(x - 10, y - 10, x + 10, y + 10, fill=WHITE, outline=color, width=3, tags=tag)
+        canvas.create_oval(x - 3, y - 3, x + 3, y + 3, fill=color, outline="", tags=tag)
+        canvas.tag_bind(tag, "<Button-1>", lambda _, sid=station.id: select_station(sid))
+
+    for card in map_labels(
+        case, frame, names, positions, width, height, label_height,
+        lambda title, detail: max(title_font.measure(title), detail_font.measure(detail)),
+        selected=selected,
+    ):
+        rect = card.bounds
+        tag = f"place:{card.station_id}"
+        _, color = station_state(frame.station_stock[card.station_id], case.stations[card.station_id].target)
+        canvas.create_rectangle(rect.left, rect.top, rect.right, rect.bottom, fill=WHITE, outline=BORDER, tags=(tag, "map-card"))
+        canvas.create_text((rect.left + rect.right) / 2, rect.top + 5, text=card.title,
+                           font=title_font, fill=INK, anchor="n", tags=(tag, "map-caption"))
+        canvas.create_text((rect.left + rect.right) / 2, rect.bottom - 5, text=card.detail,
+                           font=detail_font, fill=color, anchor="s", tags=(tag, "map-caption"))
+        canvas.tag_bind(tag, "<Button-1>", lambda _, sid=card.station_id: select_station(sid))
+
+    for tid, (x, y) in truck_positions(case, frame, positions).items():
+        color = names.colors[tid]
+        canvas.create_rectangle(x - 13, y - 8, x + 3, y + 6, fill=color, outline=WHITE)
+        canvas.create_polygon(x + 2, y - 7, x + 8, y - 7, x + 13, y - 1, x + 13, y + 6, x + 2, y + 6,
+                              fill=color, outline=WHITE)
+        for wheel in (x - 7, x + 8):
+            canvas.create_oval(wheel - 3, y + 4, wheel + 3, y + 10, fill=INK, outline=WHITE)
 
 
 def launch_tk_demo(
-    case: Any,
-    simulator: _HasSnapshotAndStep,
-    *,
-    restart_factory: Callable[[], _HasSnapshotAndStep] | None = None,
+    case: Case, simulator: Simulator, *, restart_factory: Callable[[], Simulator], plan: Plan,
 ) -> None:
-    """Launch simple Tkinter visualization driven strictly by SimulationFrame snapshots."""
-    import tkinter as tk
-    from tkinter import ttk
+    try:
+        import tkinter as tk
+        from tkinter import font, ttk
+    except ImportError as error:
+        raise _TkUnavailable(str(error)) from error
+    try:
+        root = tk.Tk()
+    except tk.TclError as error:
+        raise _TkUnavailable(str(error)) from error
 
-    root = tk.Tk()
-    root.title(f"Scooter Rebalance Demo — {case.id}")
-    root.geometry("1120x680")
+    playback = Playback(case, simulator)
+    names = playback.names
+    root.title("Scooter Rebalancer")
+    root.geometry("1250x750")
+    root.minsize(850, 560)
+    root.configure(background=PAGE)
+    family = font.nametofont("TkDefaultFont").actual("family")
+    body = (family, 10)
+    detail = (family, 9)
+    bold = (family, 10, "bold")
+    heading = (family, 12, "bold")
+    caption_font = font.Font(root=root, family=family, size=9, weight="bold")
+    count_font = font.Font(root=root, family=family, size=9)
+    selected = None
+    timer = None
 
-    current_sim = simulator
-    reroute_history: list[tuple[str, Any]] = []
+    def label(parent, text="", *, color=INK, bg=WHITE, face=body, **kwargs):
+        return tk.Label(parent, text=text, foreground=color, background=bg, font=face, **kwargs)
 
-    top_bar = ttk.Frame(root, padding=8)
-    top_bar.pack(fill=tk.X)
+    def panel(parent):
+        return tk.Frame(parent, background=WHITE, highlightbackground=BORDER, highlightthickness=1)
 
-    btn_restart = ttk.Button(top_bar, text="Начать заново")
-    btn_step = ttk.Button(top_bar, text="Следующий шаг")
-    btn_restart.pack(side=tk.LEFT, padx=(0, 8))
-    btn_step.pack(side=tk.LEFT, padx=(0, 16))
+    def button(parent, text, command, *, primary=False):
+        color = BLUE if primary else PAGE
+        return tk.Button(parent, text=text, command=command, font=bold, relief="flat", borderwidth=0,
+                         cursor="hand2", padx=13, pady=7, background=color,
+                         foreground=WHITE if primary else INK, activebackground="#dce8fa",
+                         activeforeground=INK, disabledforeground=MUTED)
 
-    lbl_status = ttk.Label(top_bar, text="", font=("TkDefaultFont", 10, "bold"))
-    lbl_status.pack(side=tk.LEFT)
+    bar = panel(root)
+    bar.pack(fill="x", padx=14, pady=(14, 10))
+    controls = tk.Frame(bar, background=WHITE)
+    controls.pack(side="right", padx=12, pady=10)
+    context = tk.Frame(bar, background=WHITE)
+    context.pack(side="left", padx=14, pady=8)
+    label(context, "Scooter Rebalancer", face=(family, 17, "bold")).pack(anchor="w")
+    label(context, scenario_title(case), color=MUTED, face=detail).pack(anchor="w")
+    clock = label(bar, face=bold, justify="right")
+    clock.pack(side="right", padx=12)
 
-    main_pane = ttk.PanedWindow(root, orient=tk.HORIZONTAL)
-    main_pane.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 8))
+    body_area = tk.Frame(root, background=PAGE)
+    body_area.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+    body_area.grid_columnconfigure(0, weight=1)
+    body_area.grid_columnconfigure(1, minsize=346)
+    body_area.grid_rowconfigure(0, weight=1)
 
-    canvas = tk.Canvas(main_pane, width=680, height=580, bg="#f8fafc", highlightthickness=1, highlightbackground="#cbd5e1")
-    main_pane.add(canvas, weight=3)
+    map_panel = panel(body_area)
+    map_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+    label(map_panel, "Live map", face=heading).pack(anchor="w", padx=12, pady=(10, 4))
+    fleet_legend = tk.Frame(map_panel, background=WHITE)
+    fleet_legend.pack(fill="x", padx=12, pady=(0, 6))
+    van_chips = {}
+    for index, tid in enumerate(names.trucks):
+        chip = label(fleet_legend, color=names.colors[tid], bg=PAGE, face=bold, padx=7, pady=3)
+        chip.grid(row=index // 3, column=index % 3, sticky="w", padx=(0, 5), pady=(0, 3))
+        van_chips[tid] = chip
+    marker_detail = label(map_panel, "Select a colored station marker for its details.", color=MUTED, face=detail,
+                          anchor="w", justify="left")
+    marker_detail.pack(fill="x", padx=12, pady=(0, 7))
+    map_panel.bind("<Configure>", lambda event: marker_detail.configure(wraplength=max(70, event.width - 26)))
+    legend = tk.Frame(map_panel, background=WHITE)
+    legend.pack(side="bottom", fill="x", padx=9, pady=8)
+    for index, (text, color) in enumerate((
+        ("Needs scooters", CLOSED), ("Balanced", BALANCED), ("Extra scooters", SURPLUS),
+        ("Closed road", CLOSED), ("Junction", MUTED), ("Current / target", MUTED),
+    )):
+        label(legend, text, color=color, face=detail).grid(row=index // 3, column=index % 3, sticky="w", padx=5)
+    canvas = tk.Canvas(map_panel, background=MAP_BG, borderwidth=0, highlightthickness=0)
+    canvas.pack(fill="both", expand=True, padx=9)
 
-    side_frame = ttk.Frame(main_pane, padding=6)
-    main_pane.add(side_frame, weight=2)
+    side = tk.Frame(body_area, background=PAGE)
+    side.grid(row=0, column=1, sticky="nsew")
+    overview = panel(side)
+    overview.pack(fill="x", pady=(0, 10))
+    overview_title = tk.Frame(overview, background=WHITE)
+    overview_title.pack(fill="x", padx=11, pady=(8, 4))
+    label(overview_title, "Run overview", face=heading).pack(side="left")
+    detours = label(overview_title, color=MUTED, face=detail)
+    detours.pack(side="right")
+    grid = tk.Frame(overview, background=WHITE)
+    grid.pack(fill="x", padx=9, pady=(0, 8))
+    grid.grid_columnconfigure((0, 1), weight=1, uniform="metrics")
+    metrics = {}
+    for index, (key, caption) in enumerate((("status", "Delivery status"), ("unmet", "Scooters still needed"),
+                                           ("distance", "Total distance"), ("time", "Last van finish"))):
+        tile = tk.Frame(grid, background=PAGE)
+        tile.grid(row=index // 2, column=index % 2, sticky="nsew", padx=3, pady=3)
+        label(tile, caption, color=MUTED, bg=PAGE, face=detail).pack(anchor="w", padx=8, pady=(4, 0))
+        value = label(tile, bg=PAGE, face=(family, 12, "bold"))
+        value.pack(anchor="w", padx=8, pady=(1, 5))
+        metrics[key] = value
 
-    ttk.Label(side_frame, text="Маршрутный лист фургонов и журнал объездов", font=("TkDefaultFont", 10, "bold")).pack(anchor=tk.W)
-    info_text = tk.Text(side_frame, width=46, wrap=tk.WORD, font=("TkFixedFont", 9))
-    info_text.pack(fill=tk.BOTH, expand=True, pady=(4, 0))
+    notebook = ttk.Notebook(side)
+    notebook.pack(fill="both", expand=True)
 
-    truck_colors = ["#2563eb", "#0d9488", "#9333ea", "#d97706", "#db2777"]
+    def text_tab(title):
+        host = tk.Frame(notebook, background=WHITE)
+        notebook.add(host, text=title)
+        scroll = ttk.Scrollbar(host)
+        scroll.pack(side="right", fill="y")
+        view = tk.Text(host, wrap="word", width=33, height=8, relief="flat", borderwidth=0,
+                       background=WHITE, foreground=INK, font=body, padx=12, pady=9,
+                       yscrollcommand=scroll.set, exportselection=False)
+        view.pack(fill="both", expand=True)
+        scroll.configure(command=view.yview)
+        for style, tone, style_font, before, after in (
+            ("time", MUTED, detail, 6, 1), ("title", INK, bold, 0, 0), ("body", MUTED, body, 1, 5),
+            ("closure", CLOSED, bold, 0, 0), ("detour", BLUE, bold, 0, 0), ("success", BALANCED, bold, 0, 0),
+        ):
+            view.tag_configure(style, foreground=tone, font=style_font, spacing1=before, spacing3=after)
+        return view
 
-    def draw_frame(frame: Any) -> None:
-        nonlocal reroute_history
-        reroute_history = collect_reroute_history(frame, reroute_history)
+    activity_text = text_tab("Activity")
+    fleet_text = text_tab("Vans")
+    stations_text = text_tab("Stations")
 
-        canvas.delete("all")
-        w = max(canvas.winfo_width(), 520)
-        h = max(canvas.winfo_height(), 420)
-        pos = compute_node_layout(case.nodes, width=w, height=h, margin=75.0)
+    def rewrite(view, draw):
+        view.configure(state="normal")
+        view.delete("1.0", "end")
+        draw(view)
+        view.yview_moveto(0)
+        view.configure(state="disabled")
 
-        remaining_set: set[str] = set()
-        for tf in frame.trucks.values():
-            remaining_set.update(tf.remaining_edge_ids)
-
-        # Draw edges: closed in red, remaining path highlighted in amber/blue, open in slate.
-        for eid in sorted(case.edges.keys()):
-            edge = case.edges[eid]
-            if edge.from_node not in pos or edge.to_node not in pos:
-                continue
-            x1, y1 = pos[edge.from_node]
-            x2, y2 = pos[edge.to_node]
-
-            is_closed = eid in frame.closed_edge_ids
-            is_rem = eid in remaining_set
-            if is_closed:
-                color = "#dc2626"
-                width_px = 3
-                dash = (6, 3)
-            elif is_rem:
-                color = "#d97706"
-                width_px = 4
-                dash = None
+    def show_events(view):
+        for event in reversed(playback.activity):
+            view.insert("end", f"{number(event.minute)} min\n", "time")
+            view.insert("end", event.title + "\n", event.kind if event.kind != "normal" else "title")
+            if event.detail:
+                view.insert("end", event.detail + "\n", "body")
             else:
-                color = "#64748b"
-                width_px = 2
-                dash = None
+                view.insert("end", "\n", "body")
 
-            canvas.create_line(x1, y1, x2, y2, fill=color, width=width_px, dash=dash, arrow=tk.LAST, arrowshape=(10, 12, 4))
-            mx, my = (x1 + x2) / 2.0, (y1 + y2) / 2.0
-            label_bg = "#fee2e2" if is_closed else ("#fef3c7" if is_rem else "#f8fafc")
-            canvas.create_rectangle(mx - 22, my - 9, mx + 22, my + 9, fill=label_bg, outline="")
-            canvas.create_text(mx, my, text=eid, fill=color, font=("TkFixedFont", 8, "bold" if (is_closed or is_rem) else "normal"))
+    def show_fleet(view):
+        for tid, truck in playback.frame.trucks.items():
+            view.tag_configure(tid, foreground=names.colors[tid], font=bold, spacing1=5)
+            view.insert("end", f"{names.trucks[tid]} · {van_status(truck)}\n", tid)
+            view.insert("end", f"{van_location(truck, names)}. Carrying {truck.load} of {case.trucks[tid].capacity}.\n", "body")
+            for trip in plan.get(tid, ()):
+                view.insert("end", f"{names.stations[trip.pickup_station_id]} → {names.stations[trip.drop_station_id]} · {amount(trip.count)}\n", "body")
+            if not plan.get(tid):
+                view.insert("end", "No deliveries assigned.\n", "body")
 
-        # Map stations by node_id for display.
-        stations_by_node: dict[str, list[Any]] = {}
-        for sid in sorted(case.stations.keys()):
-            st = case.stations[sid]
-            stations_by_node.setdefault(st.node_id, []).append(st)
+    def show_stations(view):
+        for sid, station in sorted(case.stations.items(), key=lambda entry: (entry[0] != selected, entry[0])):
+            current = playback.frame.station_stock[sid]
+            status, color = station_state(current, station.target)
+            view.tag_configure(sid, foreground=color, font=bold, spacing1=4)
+            view.insert("end", f"{names.stations[sid]}\n", sid)
+            view.insert("end", f"{current} available · {station.target} target · {status}\n", "body")
 
-        # Draw nodes and stations.
-        for nid in sorted(pos.keys()):
-            nx, ny = pos[nid]
-            st_list = stations_by_node.get(nid, [])
-            if st_list:
-                canvas.create_oval(nx - 22, ny - 22, nx + 22, ny + 22, fill="#dbeafe", outline="#1d4ed8", width=2)
-                canvas.create_text(nx, ny - 6, text=nid, fill="#0f172a", font=("TkDefaultFont", 10, "bold"))
-                st_summary = ", ".join(
-                    f"{s.id}:{frame.station_stock.get(s.id, s.available)}/{s.target}" for s in st_list
-                )
-                canvas.create_text(nx, ny + 32, text=st_summary, fill="#1e3a8a", font=("TkFixedFont", 8, "bold"))
-            else:
-                canvas.create_oval(nx - 15, ny - 15, nx + 15, ny + 15, fill="#e2e8f0", outline="#475569", width=2)
-                canvas.create_text(nx, ny, text=nid, fill="#0f172a", font=("TkDefaultFont", 9, "bold"))
+    def update_map():
+        _draw_network(canvas, playback, caption_font, count_font, selected, select_station)
 
-        # Draw trucks (either at a node or partway along active_edge).
-        for idx, tid in enumerate(sorted(frame.trucks.keys())):
-            tf = frame.trucks[tid]
-            tcolor = truck_colors[idx % len(truck_colors)]
-            if tf.node_id is not None and tf.node_id in pos:
-                tx, ty = pos[tf.node_id]
-                tx += (idx - 0.5) * 14.0
-                ty -= 26.0
-            elif tf.active_edge is not None and tf.active_edge.edge_id in case.edges:
-                edge = case.edges[tf.active_edge.edge_id]
-                x1, y1 = pos[edge.from_node]
-                x2, y2 = pos[edge.to_node]
-                span = max(1e-9, tf.active_edge.arrive_minute - tf.active_edge.depart_minute)
-                frac = min(1.0, max(0.0, (frame.minute - tf.active_edge.depart_minute) / span))
-                tx = x1 + (x2 - x1) * frac
-                ty = y1 + (y2 - y1) * frac - 12.0
-            else:
-                continue
+    def select_station(sid):
+        nonlocal selected
+        selected = sid
+        refresh_station()
+        rewrite(stations_text, show_stations)
+        notebook.select(2)
+        update_map()
 
-            canvas.create_rectangle(tx - 16, ty - 10, tx + 16, ty + 10, fill=tcolor, outline="#ffffff", width=1.5)
-            canvas.create_text(tx, ty, text=f"{tid}:{tf.load}", fill="#ffffff", font=("TkFixedFont", 8, "bold"))
+    def refresh_station():
+        if selected is not None:
+            station = case.stations[selected]
+            current = playback.frame.station_stock[selected]
+            status, color = station_state(current, station.target)
+            marker_detail.configure(text=f"{names.stations[selected]}  ·  {current} available / {station.target} target  ·  {status}",
+                                    foreground=color)
 
-        res = current_sim.result() if current_sim.done else None
-        status_parts = [f"Минута: {frame.minute:g}", f"Статус: {'завершено' if current_sim.done else 'в пути'}"]
-        if res is not None:
-            status_parts.append(f"Итого: {res.distance_km:.1f} км, {res.makespan_minutes:g} мин (complete={res.complete})")
-        lbl_status.config(text=" | ".join(status_parts))
+    def refresh():
+        frame, result = playback.frame, playback.result
+        started = any(truck.status == "moving" for truck in frame.trucks.values()) or frame.minute > 0
+        if result is not None:
+            status, tone = ("Complete", BALANCED) if result.complete else ("Incomplete", CLOSED)
+        else:
+            status, tone = ("In progress", BLUE) if started else ("Ready", INK)
+        metrics["status"].configure(text=status, foreground=tone)
+        needed = sum(max(0, station.target - frame.station_stock[sid]) for sid, station in case.stations.items())
+        metrics["unmet"].configure(text=str(needed), foreground=CLOSED if needed else BALANCED)
+        metrics["distance"].configure(text=f"{number(result.distance_km)} km" if result is not None else "—")
+        metrics["time"].configure(text=f"{number(result.makespan_minutes)} min" if result is not None else "—")
+        detours.configure(text=f"Detours {sum(event.kind == 'detour' for event in playback.activity)}")
+        for tid, truck in frame.trucks.items():
+            van_chips[tid].configure(text=f"{names.trucks[tid]} · {truck.load}/{case.trucks[tid].capacity}")
+        clock.configure(text=f"{number(frame.minute)} min elapsed\n{number(case.deadline_minutes)} min deadline")
+        previous_button.configure(state="normal" if playback.can_go_back else "disabled")
+        step_button.configure(state="disabled" if result is not None else "normal")
+        play_button.configure(state="disabled" if result is not None else "normal",
+                              text="Pause" if timer is not None else "Play")
+        rewrite(activity_text, show_events)
+        rewrite(fleet_text, show_fleet)
+        rewrite(stations_text, show_stations)
+        refresh_station()
+        update_map()
 
-        btn_step.config(state=tk.DISABLED if current_sim.done else tk.NORMAL)
+    def stop_timer():
+        nonlocal timer
+        if timer is not None:
+            root.after_cancel(timer)
+            timer = None
 
-        info_text.delete("1.0", tk.END)
-        info_text.insert(tk.END, format_frame_text(case, frame, reroute_history, res))
+    def advance():
+        stop_timer()
+        playback.step()
+        refresh()
 
-    def on_step() -> None:
-        if current_sim.done:
-            return
-        nxt = current_sim.step()
-        if nxt is not None:
-            draw_frame(nxt)
-        elif current_sim.done:
-            draw_frame(current_sim.snapshot())
+    def go_back():
+        stop_timer()
+        playback.previous_step()
+        refresh()
 
-    def on_restart() -> None:
-        nonlocal current_sim, reroute_history
-        if restart_factory is not None:
-            current_sim = restart_factory()
-        reroute_history = []
-        draw_frame(current_sim.snapshot())
+    def play_step():
+        nonlocal timer
+        timer = None
+        playback.step()
+        if not playback.done:
+            timer = root.after(600, play_step)
+        refresh()
 
-    btn_step.config(command=on_step)
-    btn_restart.config(command=on_restart)
-    canvas.bind("<Configure>", lambda _e: draw_frame(current_sim.snapshot()))
+    def toggle_play():
+        if timer is not None:
+            stop_timer()
+            refresh()
+        elif not playback.done:
+            play_step()
 
-    draw_frame(current_sim.snapshot())
+    def reset():
+        nonlocal selected
+        stop_timer()
+        selected = None
+        marker_detail.configure(text="Select a colored station marker for its details.", foreground=MUTED)
+        playback.reset(restart_factory())
+        refresh()
+
+    play_button = button(controls, "Play", toggle_play, primary=True)
+    previous_button = button(controls, "Previous step", go_back)
+    step_button = button(controls, "Next step", advance)
+    reset_button = button(controls, "Reset", reset)
+    for control in (play_button, previous_button, step_button, reset_button):
+        control.pack(side="left", padx=(0, 6))
+    canvas.bind("<Configure>", lambda _: update_map())
+    root.protocol("WM_DELETE_WINDOW", lambda: (stop_timer(), root.destroy()))
+    refresh()
     root.mainloop()
 
 
-def _create_simulator_for_case(
-    case: Any,
-    m: Any,
-    *,
-    strategy: str,
-    reference_plan: bool,
-) -> tuple[Callable[[], _HasSnapshotAndStep], Any | None]:
-    """Build a fresh Simulator factory using project modules if available, or sample fallback."""
-    try:
-        from .routing import AStarRouter  # type: ignore[no-redef]
-        from .simulation import Simulator  # type: ignore[no-redef]
-    except ImportError:
-        _, frames, sample_res = build_sample_frames_and_case(m)
-        return (lambda: _SampleFrameRunner(frames, sample_res)), sample_res
-
-    router = AStarRouter(case)
-    if reference_plan:
-        plan = {
-            "v0": (m.Trip("a", "d", 6),),
-            "v1": (m.Trip("b", "d", 6),),
-        }
-    else:
-        from .greedy import plan_greedy  # type: ignore[no-redef]
-        plan = plan_greedy(case, router.find_path, strategy=strategy)
-
-    return (lambda: Simulator(case, plan, router.find_path)), None
-
-
-def _load_case_arg(case_path: str | None, m: Any) -> Any:
-    if case_path is None:
-        case, _, _ = build_sample_frames_and_case(m)
-        return case
-    try:
-        from .benchmark_io import load_case  # type: ignore[no-redef]
-        return load_case(case_path)
-    except ImportError:
-        raw = json.loads(Path(case_path).read_text(encoding="utf-8-sig"))
-        nodes = {
-            n["id"]: m.Node(n["id"], n.get("x_km"), n.get("y_km"))
-            for n in raw.get("nodes", [])
-        }
-        edges = {
-            e["id"]: m.Edge(
-                e["id"],
-                e["from"],
-                e["to"],
-                float(e["distance_km"]),
-                {k: float(v) for k, v in e["travel_minutes"].items()},
-            )
-            for e in raw.get("edges", [])
-        }
-        stations = {
-            s["id"]: m.Station(s["id"], s["node_id"], int(s["available"]), int(s["target"]))
-            for s in raw.get("stations", [])
-        }
-        trucks = {
-            t["id"]: m.Truck(t["id"], t["start_node_id"], int(t["capacity"]), int(t.get("initial_load", 0)))
-            for t in raw.get("trucks", [])
-        }
-        events = tuple(
-            m.ClosureEvent(float(ev["at_minute"]), tuple(ev["edge_ids"]))
-            for ev in raw.get("events", [])
-        )
-        return m.Case(
-            raw.get("id", "case"),
-            raw.get("difficulty", "edge"),
-            raw.get("period", "morning"),
-            float(raw.get("deadline_minutes", 180.0)),
-            nodes,
-            edges,
-            stations,
-            trucks,
-            events,
-        )
-
-
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Scooter rebalance simulation visualizer")
-    parser.add_argument("--case", default=None, help="Path to benchmark v2 case JSON")
-    parser.add_argument(
-        "--strategy",
-        default="distance",
-        choices=("distance", "earliest"),
-        help="Greedy strategy when --reference-plan is not set",
-    )
-    parser.add_argument(
-        "--reference-plan",
-        action="store_true",
-        help="Use fixed reference trips for edge_closure_detour",
-    )
-    parser.add_argument(
-        "--text",
-        action="store_true",
-        help="Print snapshots, reroutes, and final metrics in text mode (or fallback if Tk is unavailable)",
-    )
+    parser = argparse.ArgumentParser(description="Review scooter deliveries on a live road map")
+    parser.add_argument("--case", help="Path to a benchmark v2 case JSON")
+    parser.add_argument("--strategy", default="distance", choices=("distance", "earliest"))
+    parser.add_argument("--reference-plan", action="store_true", help="Use fixed trips for the road closure demonstration")
+    parser.add_argument("--text", action="store_true", help="Print the activity replay in the terminal")
     args = parser.parse_args(argv)
-
-    m = _load_models_module()
-    case = _load_case_arg(args.case, m)
-    factory, _ = _create_simulator_for_case(
-        case,
-        m,
-        strategy=args.strategy,
-        reference_plan=args.reference_plan,
-    )
-    sim = factory()
-
-    if args.text:
-        run_text_demo(case, sim)
-        return 0
-
     try:
-        launch_tk_demo(case, sim, restart_factory=factory)
-    except tk.TclError if "tk" in sys.modules else Exception:  # type: ignore[misc]
-        run_text_demo(case, sim)
+        case = load_demo_case(args.case)
+        factory, plan = simulator_factory(case, args.strategy, args.reference_plan)
+        simulator = factory()
+    except (OSError, ValueError) as error:
+        parser.exit(2, f"{parser.prog}: error: {error}\n")
+    if args.text:
+        run_text_demo(case, simulator)
+        return 0
+    try:
+        launch_tk_demo(case, simulator, restart_factory=factory, plan=plan)
+    except _TkUnavailable as error:
+        print(f"Tkinter unavailable: {error}. Showing the simulation in text mode.", file=sys.stderr)
+        run_text_demo(case, simulator)
     return 0
 
 

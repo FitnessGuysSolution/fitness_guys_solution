@@ -1,4 +1,4 @@
-"""Presentation names, map geometry and event narration shared by demo renderers."""
+"""Display numbers, map geometry and event narration shared by demo renderers."""
 
 from __future__ import annotations
 
@@ -21,64 +21,25 @@ BALANCED = "#14795a"
 SURPLUS = "#245cc7"
 VAN_COLORS = ("#c16023", "#b12d75", "#185eae", "#087d71", "#6549b8")
 
-_PLACES = {
-    "residential": (
-        "Maple Homes", "Oak Gardens", "Willow Court", "Cedar Homes", "Birch Terrace", "Pine Court",
-        "Elm Square", "Rosewood Homes", "Aspen Court", "Hazel Gardens", "Poplar Row", "Spruce Court", "Linden Homes",
-    ),
-    "transit": (
-        "Central Station", "North Station", "Union Terminal", "East Station", "West Station", "South Station",
-        "Lake Station", "College Station", "Valley Station", "Harbor Terminal", "River Station", "Airport Link", "Park Station",
-    ),
-    "business": (
-        "Market Square", "Civic Center", "Commerce Plaza", "Office Park", "Trade Hall", "Harbor Offices",
-        "Innovation Hub", "Exchange Plaza", "Mill Offices", "City Hall", "Library Plaza", "Tech Campus", "Foundry Square",
-    ),
-    "leisure": (
-        "Riverside Park", "Botanic Garden", "Lakeside Park", "Museum Plaza", "Sports Center", "Garden Square",
-        "Art Pavilion", "Greenway Park", "Theater Plaza", "River Walk", "Skate Park", "Meadow Gardens", "Hilltop Park",
-    ),
-}
-_JUNCTIONS = (
-    "Ash Junction", "Stone Junction", "Pond Junction", "Bridge Junction", "Mill Junction", "Hill Junction",
-    "Brook Junction", "Canal Junction", "Clay Junction", "Birch Junction", "Orchard Junction", "Grove Junction",
-)
-_DETOUR_PLACES = {"a": "West Pickup", "b": "East Pickup", "d": "Town Square"}
-_DETOUR_JUNCTIONS = {"C": "Park Junction", "X": "Main Junction"}
-
-
 class PlaceNames:
-    """Display aliases only. Benchmark identifiers still drive the simulation and JSON exports."""
+    """Format distinct, stable numbers for the map and its activity log."""
 
     def __init__(self, case: Case):
         self.trucks = {tid: f"Van {number}" for number, tid in enumerate(sorted(case.trucks), 1)}
         self.colors = {tid: color for tid, color in zip(sorted(case.trucks), VAN_COLORS)}
-        self.stations: dict[str, str] = {}
+        self.station_numbers = {sid: f"{number:02d}" for number, sid in enumerate(sorted(case.stations), 1)}
+        self.stations = {sid: f"Station {number}" for sid, number in self.station_numbers.items()}
         by_node: dict[str, list[str]] = defaultdict(list)
-        kind_index: Counter[str] = Counter()
+        for sid, label in self.stations.items():
+            by_node[case.stations[sid].node_id].append(label)
         self.nodes: dict[str, str] = {}
-        is_detour = case.id == "edge_closure_detour"
-        for sid, station in sorted(case.stations.items()):
-            kind = (station.kind or "").strip().lower()
-            options = _PLACES.get(kind, ())
-            index = kind_index[kind]
-            kind_index[kind] += 1
-            if not options:
-                default = f"Scooter Point {len(self.stations) + 1}"
-            else:
-                default = options[index] if index < len(options) else f"{kind.title()} Point {index + 1}"
-            name = _DETOUR_PLACES.get(sid, default) if is_detour else default
-            self.stations[sid] = name
-            by_node[station.node_id].append(name)
         junction_number = 0
         for node_id in sorted(case.nodes):
             if node_id in by_node:
-                self.nodes[node_id] = by_node[node_id][0] if len(by_node[node_id]) == 1 else " / ".join(by_node[node_id])
+                self.nodes[node_id] = " / ".join(by_node[node_id])
             else:
-                generic = (_JUNCTIONS[junction_number] if junction_number < len(_JUNCTIONS) else
-                           f"Junction {junction_number + 1}")
                 junction_number += 1
-                self.nodes[node_id] = _DETOUR_JUNCTIONS.get(node_id, generic) if is_detour else generic
+                self.nodes[node_id] = f"Junction {junction_number:02d}"
         self.edges = {
             eid: f"{self.nodes[edge.from_node]} to {self.nodes[edge.to_node]}"
             for eid, edge in case.edges.items()
@@ -285,7 +246,7 @@ def map_labels(
     packed = []
     for sid, station in sorted(case.stations.items(), key=lambda entry: (entry[0] != selected, entry[0])):
         x, y = positions[station.node_id]
-        name = names.stations[sid]
+        name = names.station_numbers[sid]
         detail = f"{frame.station_stock[sid]} / {station.target}"
         card_w = measure(name, detail) + 20
         centered = max(8, min(x - card_w / 2, width - card_w - 8))

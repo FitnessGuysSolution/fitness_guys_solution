@@ -28,7 +28,6 @@ class Station:
     node_id: str
     available: int
     target: int
-    kind: str | None = None
 
 
 @dataclass(frozen=True)

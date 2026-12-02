@@ -104,7 +104,7 @@ class DemoDisplayTests(unittest.TestCase):
         self.assertEqual(res.makespan_minutes, 8)
         self.assertIn("1 min | Road closed", output)
         self.assertIn("2 min | Van 1 found a detour", output)
-        self.assertIn("From Main Junction to Town Square via Park Junction.", output)
+        self.assertIn("From Junction 02 to Station 03 via Junction 01.", output)
         self.assertIn("4.9 km", output)
         self.assertIn("8 min | All deliveries complete", output)
         self.assertNotRegex(output, r"\b(?:v0|v1|A_X|X_D|X_C|C_D)\b")
@@ -120,18 +120,18 @@ class DemoDisplayTests(unittest.TestCase):
         radii = [((x - cx) ** 2 + (y - cy) ** 2) ** 0.5 for x, y in layout.values()]
         self.assertTrue(all(abs(r - radii[0]) < 1e-6 for r in radii))
 
-    def test_dense_map_keeps_labels_within_bounds_and_uses_readable_station_names(self):
+    def test_dense_map_keeps_station_numbers_within_bounds(self):
         nodes = {f"n{i:03}": models.Node(f"n{i:03}", i % 8, i // 8) for i in range(64)}
         stations = {
-            f"s{i:03}": models.Station(f"s{i:03}", nid, 3, 5, "transit" if i % 2 else "residential")
+            f"s{i:03}": models.Station(f"s{i:03}", nid, 3, 5)
             for i, nid in enumerate(nodes)
         }
         case = replace(_control_case(), id="hard_daytime_s11", nodes=nodes, edges={}, stations=stations,
                        trucks={}, events=())
         frame = models.SimulationFrame(0, {sid: s.available for sid, s in stations.items()}, frozenset(), {}, (), ())
         names = demo_view.PlaceNames(case)
-        self.assertEqual(names.stations["s000"], "Maple Homes")
-        self.assertEqual(names.stations["s001"], "Central Station")
+        self.assertEqual(names.stations["s000"], "Station 01")
+        self.assertEqual(names.stations["s001"], "Station 02")
         self.assertEqual(len(set(names.stations.values())), len(stations))
         for width, height in ((420, 345), (850, 580)):
             label_height = 42
@@ -140,6 +140,7 @@ class DemoDisplayTests(unittest.TestCase):
                                             lambda title, detail: len(title) * 7)
             self.assertTrue(labels)
             for index, label in enumerate(labels):
+                self.assertEqual(label.title, names.station_numbers[label.station_id])
                 bounds = label.bounds
                 self.assertGreaterEqual(bounds.left, 0)
                 self.assertGreaterEqual(bounds.top, 0)

@@ -27,9 +27,10 @@ python3 -B -m scooter_rebalance.demo --case tests/fixtures/edge_closure_detour.j
 The English dashboard uses Tkinter. Click **Play** to advance automatically or
 **Next step** to review one event at a time. **Activity** explains road closures,
 pickups, deliveries and detours. The **Vans** tab shows loads and assignments.
-The **Stations** tab lists every location, including names omitted on dense maps
-where labels would overlap. A station marker opens its details. Display names
-are aliases. The simulator and benchmark JSON use the original identifiers.
+Map badges show station numbers such as **01**, and the **Stations** tab lists
+them as **Station 01**, including labels omitted on dense maps where they would
+overlap. A station marker opens its details. The simulator and benchmark JSON
+use the original identifiers.
 
 Add `--text` for the same activity in the terminal. For a different benchmark
 case, pass its path to `--case` and use `--strategy earliest` or

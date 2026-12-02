@@ -336,7 +336,7 @@ def launch_tk_demo(
                 view.insert("end", "No deliveries assigned.\n", "body")
 
     def show_stations(view):
-        for sid, station in sorted(case.stations.items(), key=lambda entry: (entry[0] != selected, names.stations[entry[0]])):
+        for sid, station in sorted(case.stations.items(), key=lambda entry: (entry[0] != selected, entry[0])):
             current = playback.frame.station_stock[sid]
             status, color = station_state(current, station.target)
             view.tag_configure(sid, foreground=color, font=bold, spacing1=4)
